@@ -1,2 +1,61 @@
-# migpt-xiaomi-login-fix
-MiGPT 登录卡 securityStatus:16 的根源和解法：deviceId 每次随机生成，passToken + deviceId 一起填 .mi.json 解决（亲测有效）
+# MiGPT 登录卡 securityStatus:16 两天，根源和解法（亲测有效）
+
+家里的小米 AI 音箱（第二代）想接 MiGPT 换个大模型脑子（豆包），结果光小米账号登录验证就卡了整整两天。最后找到根源并一次解决，写出来帮同样卡住的人。
+
+## 症状
+
+- MiGPT 启动日志报 `securityStatus: 16`（异地登录安全验证），密码明明是对的，就是登不上。
+- 点验证链接：页面报「操作频率过快」，或者「系统错误，请稍候再试（10001）」，连验证方式都不给选，链接是死的。
+- 在同网络的电脑上完成短信验证，回来再启动，还是 16。
+- 换 GUI 版/原版、host 网络、路由器加小米域名直连，全都没用。越重试越被限流。
+- 面板显示「启动成功」也可能是假的，以日志为准。
+
+## 根源
+
+翻 MiGPT 底层登录库 mi-service-lite（3.1.0）的源码发现：它每次启动都会随机生成一个新的 deviceId（`android_` + uuid），除非 `.mi.json` 里给对应服务提供了 deviceId。
+
+小米的登录凭证是 userId + deviceId + passToken 三者绑定的。deviceId 每次都变，小米就把每次登录都当成一台全新设备在异地登录，所以你验证通过多少次都没用，下次启动又换 ID，又要验证，死循环。不是账号被风控盯死，是设备 ID 对不上。
+
+之前试过两种填 token 的方式都差一点：
+- 扁平格式 `{userId, passToken}`：层级放错，程序根本没读到，还是走密码登录 + 随机 deviceId。
+- 嵌套格式只填 `pass.passToken`、没填 deviceId：token 是浏览器设备绑定的，程序拿随机 deviceId 去配，对不上。
+
+## 解法（详细步骤）
+
+1. 用 Chrome 打开小米官网并登录你的小米账号，**不要退出登录**。最好和 MiGPT 在同一个网络环境下操作。
+2. 按 F12 打开开发者工具 →「应用」（Application）→ 左侧「Cookie」→ 选小米账号域名，在列表里找到两个值：
+   - `passToken`
+   - `deviceId`
+   
+   这两个值等于登录凭证，**不要发给任何人，不要截图外传**，只填进你自己的配置文件。
+3. 在 MiGPT 项目根目录（和 `app.js` 同级；Docker 部署则放在它的数据目录）新建或修改 `.mi.json`，格式如下，mina 和 miiot 两份填一样的内容：
+
+```json
+{
+  "mina": {
+    "deviceId": "粘贴浏览器里的 deviceId",
+    "pass": { "passToken": "粘贴浏览器里的 passToken" }
+  },
+  "miiot": {
+    "deviceId": "粘贴浏览器里的 deviceId",
+    "pass": { "passToken": "粘贴浏览器里的 passToken" }
+  }
+}
+```
+
+4. 只启动一次 MiGPT，看日志。不再报 `securityStatus: 16`、能列出设备，就是登录成功。程序会把完整登录信息写回 `.mi.json`，之后正常启动即可。
+5. 如果登录过了但找不到音箱，多半是配置里设备名和云端返回的名字对不上（空格、全角/半角括号都算不同）。把 `.migpt.js` 里的 `did` 改成音箱的数字设备 ID，最稳，不怕改名。
+
+## 注意事项
+
+- 浏览器退出登录、修改小米密码后，passToken 会失效，傻妞登录不上时按上面步骤重新取一次填入即可。
+- 卡验证期间别反复重试密码登录，只会加重限流（「操作频率过快」）。
+- 本地和 NAS 不要同时跑两个 MiGPT 实例，会同时抢着回答音箱。
+- 连续对话要开 `streamResponse: true`，关掉就只能一问一答，召唤只会报提示。
+- Windows 上用 PowerShell 改配置文件时注意编码，别把中文弄乱码；改完检查文件能正常打开。
+
+## 现在的效果
+
+傻妞常驻 NAS，豆包大脑，召唤词「召唤傻妞」，说「退出」结束。还给她接了 Home Assistant，语音能开关灯、调空调、让扫地机打扫。卡了两天的门，填对 deviceId 后一次就开。
+
+希望能帮到同样卡在 securityStatus:16 的人。
